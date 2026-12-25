@@ -3,6 +3,9 @@
 A small, reversible Windows helper for keeping the full game on an HDD while
 placing selected, frequently-read folders on an SSD/NVMe hot cache.
 
+See [RESEARCH.md](RESEARCH.md) for the current tool/port survey and why this
+project does not attempt a whole-game asset or polygon rewrite.
+
 ## What it does
 
 - Copies a folder to an SSD using restartable `robocopy /Z`, with two copy

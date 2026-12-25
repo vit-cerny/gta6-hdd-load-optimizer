@@ -1,0 +1,8 @@
+hdd-cache-copy.log
+*.hdd-original
+*.rpf
+*.ttpf
+*.ztd
+*.xvd
+*.exe
+*.dll

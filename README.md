@@ -35,6 +35,10 @@ Open PowerShell in this repository. Example (replace paths with your own):
   -CacheRoot 'D:\GTA6-HotCache'
 ```
 
+For a live view of the hot-folder junction, VODKA cache path, and D:/E: disk
+activity, run `Monitor-HddCache.cmd`. Press Ctrl+C to close the monitor; it
+does not stop the launcher or game.
+
 Actions:
 
 ```powershell

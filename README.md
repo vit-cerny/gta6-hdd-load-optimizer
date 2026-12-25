@@ -55,6 +55,17 @@ Or apply a profile and open VODKA:
 .\Set-HddQualityProfile.ps1 -GameRoot 'E:\Games\GTA VI\Game' -Profile Subtle -LauncherPath 'E:\Path\To\vodka-launcher.exe'
 ```
 
+To run cache-check + profile selection **before** starting a launcher, use the
+wrapper instead of the launcher's ordinary shortcut:
+
+```powershell
+.\Launch-HddOptimized.ps1 -GameRoot 'E:\Games\GTA VI\Game' -CacheRoot 'D:\GTA6-HotCache' -LauncherPath 'E:\Path\To\vodka-launcher.exe' -Profile Menu
+```
+
+This wrapper starts VODKA or the other launcher after setup. It does not hook
+into an already-open launcher's Play button; use the wrapper as the entry point
+so the profile is set before clicking Play.
+
 `Subtle` is recommended first. `Balanced` and `HddMax` use OptiSIX
 `TextureReduction=2`, which forces coarser textures nearby and may affect some
 missions or the wardrobe. `Restore` restores the newest OptiSIX backup.

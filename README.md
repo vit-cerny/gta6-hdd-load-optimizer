@@ -39,6 +39,26 @@ For a live view of the hot-folder junction, VODKA cache path, and D:/E: disk
 activity, run `Monitor-HddCache.cmd`. Press Ctrl+C to close the monitor; it
 does not stop the launcher or game.
 
+## Choose a quality profile before launch
+
+`Set-HddQualityProfile.ps1` changes OptiSIX's runtime mip/LOD settings, not the
+game's asset files. It makes a timestamped backup first and can optionally
+start any launcher that already points at the same game folder:
+
+```powershell
+.\Set-HddQualityProfile.ps1 -GameRoot 'E:\Games\GTA VI\Game' -Profile Menu
+```
+
+Or apply a profile and open VODKA:
+
+```powershell
+.\Set-HddQualityProfile.ps1 -GameRoot 'E:\Games\GTA VI\Game' -Profile Subtle -LauncherPath 'E:\Path\To\vodka-launcher.exe'
+```
+
+`Subtle` is recommended first. `Balanced` and `HddMax` use OptiSIX
+`TextureReduction=2`, which forces coarser textures nearby and may affect some
+missions or the wardrobe. `Restore` restores the newest OptiSIX backup.
+
 Actions:
 
 ```powershell

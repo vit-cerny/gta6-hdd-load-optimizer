@@ -5,12 +5,17 @@ placing selected, frequently-read folders on an SSD/NVMe hot cache.
 
 ## What it does
 
-- Copies a folder to an SSD using restartable `robocopy /Z`.
+- Copies a folder to an SSD using restartable `robocopy /Z`, with two copy
+  threads by default to avoid hammering an external HDD.
 - Checks relative file names and sizes before switching the game path.
 - Keeps the original HDD folder as `<folder>.hdd-original`.
 - Uses a directory junction so the game can keep opening the original path.
 - Can switch back to the HDD copy while keeping the SSD copy for later, or
   explicitly delete the inactive SSD copy.
+
+Run the isolated, test-only smoke check with `.\Test-HddOptimizer.ps1`. It
+creates a temporary fake game folder, uses the built-in Windows `whoami.exe` as
+a harmless launcher, verifies the junction/profile behavior, and cleans up.
 
 This is a **byte-identical hot-folder cache**, not an automatic cache and not an
 asset compressor. It does not downscale textures, reduce polygons, or modify
@@ -56,19 +61,30 @@ Or apply a profile and open VODKA:
 ```
 
 To run cache-check + profile selection **before** starting a launcher, use the
-wrapper instead of the launcher's ordinary shortcut:
+wrapper instead of the launcher's ordinary shortcut. `VisualSafe` is the
+default: it keeps subtle texture/LOD reductions, restores main/contact shadows
+for scene contrast, and leaves bloom/exposure and the other visual toggles
+unchanged. It will reuse an already-open launcher,
+but refuses to edit settings while VODKA/game or shader preparation is active.
 
 ```powershell
-.\Launch-HddOptimized.ps1 -GameRoot 'E:\Games\GTA VI\Game' -CacheRoot 'D:\GTA6-HotCache' -LauncherPath 'E:\Path\To\vodka-launcher.exe' -Profile Menu
+.\Launch-HddOptimized.ps1 -GameRoot 'E:\Games\GTA VI\Game' -CacheRoot 'D:\GTA6-HotCache' -LauncherPath 'E:\Path\To\vodka-launcher.exe'
 ```
 
-This wrapper starts VODKA or the other launcher after setup. It does not hook
-into an already-open launcher's Play button; use the wrapper as the entry point
-so the profile is set before clicking Play.
+Run this setup once before the next game launch. The hot-folder junction and
+OptiSIX settings persist, and VODKA's save data is not changed. Later launches
+can use the ordinary VODKA shortcut; to change profiles again, rerun the
+wrapper. This does not hook into a launcher's Play button.
 
-`Subtle` is recommended first. `Balanced` and `HddMax` use OptiSIX
+`VisualSafe` is recommended first after a visual/rendering problem. `Subtle`
+keeps all existing visual toggles unchanged. `Balanced` and `HddMax` use OptiSIX
 `TextureReduction=2`, which forces coarser textures nearby and may affect some
 missions or the wardrobe. `Restore` restores the newest OptiSIX backup.
+
+The tool does not promise HDD performance equal to SSD. Texture/LOD controls
+can reduce some runtime work, but they do not shrink archived textures or
+polygons. The selected terrain folder is a byte-identical SSD copy; the HDD
+original and save files remain in place.
 
 Actions:
 
@@ -103,6 +119,11 @@ the SSD has ample free space.
 
 - No game files are included in this repository.
 - The tool only copies folders the user explicitly names.
+- The two-thread limit only applies during the initial folder copy; it does not
+  throttle normal game reads. It cannot prevent an HDD/USB cable/power failure.
+- If an external drive disconnects or Windows logs Disk events 51, 129, 153, or
+  157, stop bulk copies, save/exit the game normally, and back up important data
+  before further testing. A cache script is not a drive-health repair.
 - Launching is optional and generic: the SSD junction is transparent to VODKA and other launchers that use the same game folder.
 - It does not bypass DRM, signatures, or anti-tamper.
 - It does not bundle VODKA, OptiSIX, game assets, keys, or third-party binaries.

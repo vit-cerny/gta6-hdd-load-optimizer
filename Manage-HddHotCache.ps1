@@ -9,6 +9,9 @@ param(
     [Parameter(Mandatory)]
     [string] $CacheRoot,
 
+    [ValidateRange(1, 8)]
+    [int] $CopyThreads = 2,
+
     [ValidateSet('Enable', 'Disable', 'RemoveCache')]
     [string] $Action = 'Enable',
 
@@ -146,7 +149,7 @@ switch ($Action) {
         New-Item -ItemType Directory -Force -Path (Split-Path $destination -Parent) | Out-Null
         Write-Host "Restartable copy: $copySource -> $destination"
         Write-Host "Log: $log"
-        & robocopy.exe $copySource $destination /E /COPY:DAT /DCOPY:DAT /Z /R:3 /W:2 /MT:8 /TEE /ETA "/LOG+:$log"
+        & robocopy.exe $copySource $destination /E /COPY:DAT /DCOPY:DAT /Z /R:3 /W:2 "/MT:$CopyThreads" /TEE /ETA "/LOG+:$log"
         if ($LASTEXITCODE -ge 8) {
             throw "Robocopy failed with exit code $LASTEXITCODE. Re-run the same command to resume."
         }

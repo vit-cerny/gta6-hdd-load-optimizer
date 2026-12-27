@@ -15,12 +15,17 @@ if /I "%~4"=="MoveOptiSIXCache" (
   set "PROFILE=VisualSafe"
   set "MOVE_CACHE=-MoveOptiSIXCache"
 )
-if /I not "%~4"=="MoveOptiSIXCache" if "%PROFILE%"=="" set "PROFILE=VisualSafe"
-if /I "%~5"=="Hdd" set "CACHE_MODE=Hdd"
-if /I "%~5"=="MoveOptiSIXCache" (
-  set "MOVE_CACHE=-MoveOptiSIXCache"
-  if /I "%~6"=="Hdd" set "CACHE_MODE=Hdd"
+if /I "%~4"=="Hdd" (
+  set "PROFILE=VisualSafe"
+  set "CACHE_MODE=Hdd"
 )
+if /I "%~4"=="Ssd" set "PROFILE=VisualSafe"
+if "%PROFILE%"=="" set "PROFILE=VisualSafe"
+if /I "%~5"=="Hdd" set "CACHE_MODE=Hdd"
+if /I "%~5"=="Ssd" set "CACHE_MODE=Ssd"
+if /I "%~5"=="MoveOptiSIXCache" set "MOVE_CACHE=-MoveOptiSIXCache"
+if /I "%~6"=="Hdd" set "CACHE_MODE=Hdd"
+if /I "%~6"=="Ssd" set "CACHE_MODE=Ssd"
 if /I "%~6"=="MoveOptiSIXCache" set "MOVE_CACHE=-MoveOptiSIXCache"
 powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0Launch-HddOptimized.ps1" -GameRoot "%~1" -CacheRoot "%~2" -LauncherPath "%~3" -Profile "%PROFILE%" -HotCacheMode "%CACHE_MODE%" %MOVE_CACHE%
 if errorlevel 1 (

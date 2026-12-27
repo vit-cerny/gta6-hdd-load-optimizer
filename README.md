@@ -18,9 +18,10 @@ project does not attempt a whole-game asset or polygon rewrite.
 
 Run the isolated, test-only smoke check with `.\Test-HddOptimizer.ps1`. It
 creates a temporary fake game folder, uses the built-in Windows `whoami.exe` as
-a harmless launcher, verifies the junction/profile and OptiSIX cache-plan
-behavior (including detection of stale same-size cache files), and cleans up.
-The smoke check needs a second fixed volume for its cross-volume guard test.
+a harmless launcher, verifies SSD/HDD switching, junction safety, the profile,
+and OptiSIX cache-plan behavior (including stale same-size files and parked
+HDD originals), then cleans up. The smoke check needs a second fixed volume for
+its cross-volume guard test.
 
 This is a **byte-identical hot-folder cache**, not an automatic cache and not an
 asset compressor. It does not downscale textures, reduce polygons, or modify
@@ -30,9 +31,11 @@ GTA VI texture and model while preserving playability.
 ## Requirements
 
 - Windows 10/11 and PowerShell 5.1 or later.
-- A game folder on one drive and an SSD/NVMe cache folder on another.
-- Enough SSD space for the selected folder.
-- Close the game before switching cache modes.
+- A game folder on one drive and, for SSD mode, an SSD/NVMe cache folder on
+  another.
+- Enough SSD space for the selected folder in SSD mode. The copy step checks
+  free space plus 1 GiB of headroom before copying.
+- Close the game and VODKA before switching cache modes.
 
 ## Use
 
@@ -81,30 +84,32 @@ configured for the same `GameRoot`; this wrapper starts or reuses the launcher
 but does not hook its Play button.
 
 By default `-HotCacheMode Ssd` enables or reuses the selected SSD hot-folder
-cache. Use `-HotCacheMode Hdd` when the SSD cannot hold that cache: the wrapper
-restores the original HDD folder if a junction is active, keeps any inactive
-SSD copy untouched for later, and then starts the launcher in HDD mode. The
-`.cmd` wrapper takes `[profile] [Ssd|Hdd] [MoveOptiSIXCache]` (the last two may
-be swapped), for example:
+cache. Use `-HotCacheMode Hdd` for an HDD-only launch: the wrapper restores the
+original HDD terrain folder if a junction is active and switches any relocated
+OptiSIX cache files back to their retained `.hdd-original` HDD copies, keeping
+inactive SSD copies untouched for later. Windows asks for administrator
+approval if file links must be removed to restore the OptiSIX cache files.
+`-MoveOptiSIXCache` cannot be combined with `-HotCacheMode Hdd`; use SSD mode
+for that optional one-time relocation. The `.cmd` wrapper takes
+`[profile] [Ssd|Hdd] [MoveOptiSIXCache]` (the profile may be omitted and the
+last two options may be swapped), for example:
 
 ```bat
 Launch-HddOptimized.cmd "E:\Games\GTA VI\Game" "D:\GTA6-HotCache" "E:\Path\To\vodka-launcher.exe" VisualSafe Hdd
 ```
 
-For an optional one-time move of OptiSIX's read cache onto the SSD, add
-`-MoveOptiSIXCache` to the PowerShell command (or pass `MoveOptiSIXCache` to the
-`.cmd` wrapper, even without an explicit profile). It is independent of
-`-HotCacheMode`, so it still uses the SSD when `Hdd` is selected. It copies only
-`optisix_cache.bin`,
-`optisix_cache.idx`, and `optisix_disk.txt` with one copy thread, then creates
-file links at their original paths. Windows asks for administrator approval
-because file links require it on some systems. The original HDD files are
-retained as `.hdd-original`; saves and game archives are not changed. The HDD
-cache originals are a snapshot from before the move, while OptiSIX updates the
-SSD copy during later runs.
+For an optional one-time move of OptiSIX's read cache onto the SSD in SSD mode,
+add `-MoveOptiSIXCache` to the PowerShell command (or pass `MoveOptiSIXCache` to
+the `.cmd` wrapper, even without an explicit profile). It copies only
+`optisix_cache.bin`, `optisix_cache.idx`, and `optisix_disk.txt` with one copy
+thread, then creates file links at their original paths. Windows asks for
+administrator approval because file links require it on some systems. The
+original HDD files are retained as `.hdd-original`; saves and game archives are
+not changed. The HDD cache originals are a snapshot from before the move, while
+OptiSIX updates the SSD copy during later runs.
 
-To switch back to that retained HDD snapshot (the SSD copy is left in place),
-run PowerShell as Administrator:
+To switch back to that retained HDD snapshot directly (the SSD copy is left in
+place), run PowerShell as Administrator:
 
 ```powershell
 .\Manage-OptiSIXDiskCache.ps1 -GameRoot 'E:\Games\GTA VI\Game' -CacheRoot 'D:\GTA6-HotCache\optisix-cache' -Action Restore
@@ -112,14 +117,18 @@ run PowerShell as Administrator:
 
 Preview either action without changing anything by adding `-PlanOnly`.
 `-Action Enable` copies only new or changed cache files (size or timestamp
-difference) and creates the links; if the links are already active it makes no
-changes. Re-enabling after playing on a restored HDD snapshot therefore
-refreshes stale same-size files instead of linking to old SSD data.
+difference, with a 2-second filesystem tolerance) and creates the links; if the
+links are already active it makes no changes. Re-enabling after playing on a
+restored HDD snapshot therefore refreshes stale same-size files instead of
+linking to old SSD data. If an interrupted link operation left a live cache
+path missing while `.hdd-original` is present, `-PlanOnly` reports it as
+`Parked` and the next `Enable` or `Restore` recovers the file.
 
-Run this setup once before the next game launch. The hot-folder junction and
-OptiSIX settings persist, and VODKA's save data is not changed. Later launches
-can use the ordinary VODKA shortcut; to change profiles again, rerun the
-wrapper. This does not hook into a launcher's Play button.
+Run this setup before the next game launch. The selected cache mode and OptiSIX
+settings persist, and VODKA's save data is not changed. Later launches can use
+the ordinary VODKA shortcut; to switch between SSD hot-cache and HDD-only mode,
+or to change profiles again, rerun the wrapper. This does not hook into a
+launcher's Play button.
 
 `VisualSafe` is recommended first after a visual/rendering problem. `Subtle`
 keeps all existing visual toggles unchanged. `Balanced` and `HddMax` use OptiSIX
@@ -164,6 +173,9 @@ the SSD has ample free space.
 
 - No game files are included in this repository.
 - The tool only copies folders the user explicitly names.
+- `CacheRoot` must be a dedicated local folder outside `GameRoot`. Before
+  switching, SSD mode verifies the junction target and checks free space; it
+  refuses to adopt or replace an existing junction that points somewhere else.
 - The two-thread limit only applies during the initial folder copy; it does not
   throttle normal game reads. It cannot prevent an HDD/USB cable/power failure.
 - If an external drive disconnects or Windows logs Disk events 51, 129, 153, or

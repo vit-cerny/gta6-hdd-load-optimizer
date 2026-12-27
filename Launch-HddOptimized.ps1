@@ -24,7 +24,17 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($HotCacheMode -eq 'Hdd' -and $MoveOptiSIXCache) {
+    throw '-MoveOptiSIXCache cannot be combined with -HotCacheMode Hdd. Choose SSD hot-cache mode or HDD-only mode.'
+}
+if (-not [IO.Path]::IsPathRooted($CacheRoot)) {
+    throw 'CacheRoot must be a full path to a local cache folder.'
+}
+$cacheRootPath = [IO.Path]::GetFullPath($CacheRoot).TrimEnd('\')
 $gameRootPath = (Resolve-Path -LiteralPath $GameRoot).Path
+if (-not (Get-Item -LiteralPath $gameRootPath).PSIsContainer) {
+    throw "GameRoot is not a folder: $gameRootPath"
+}
 if (-not (Test-Path -LiteralPath $LauncherPath -PathType Leaf)) {
     throw "Launcher was not found: $LauncherPath"
 }
@@ -42,27 +52,54 @@ foreach ($tool in $manager, $qualityTool, $optisixCacheTool) {
     }
 }
 
-if ($HotCacheMode -eq 'Ssd') {
-    Write-Host 'Checking/enabling the SSD hot-folder cache...'
-    & $manager -GameRoot $gameRootPath -RelativePath 'data\ttdb\terrain' -CacheRoot $CacheRoot -CopyThreads $CopyThreads -Action Enable
-} else {
-    Write-Host 'Checking HDD-only mode for the hot folder...'
-    & $manager -GameRoot $gameRootPath -RelativePath 'data\ttdb\terrain' -CacheRoot $CacheRoot -CopyThreads $CopyThreads -Action Disable
-}
+$optisixCacheRoot = Join-Path $cacheRootPath 'optisix-cache'
+if ($HotCacheMode -eq 'Hdd') {
+    Write-Host 'Switching the terrain folder back to the HDD (the SSD copy is kept for later)...'
+    & $manager -GameRoot $gameRootPath -RelativePath 'data\ttdb\terrain' -CacheRoot $cacheRootPath -CopyThreads $CopyThreads -Action Disable
 
-if ($MoveOptiSIXCache) {
-    $optisixCacheRoot = Join-Path $CacheRoot 'optisix-cache'
-    $plan = & $optisixCacheTool -GameRoot $gameRootPath -CacheRoot $optisixCacheRoot -Action Enable -PlanOnly
-    if ($plan.NeedsElevation) {
-        $arguments = '-NoLogo -NoProfile -ExecutionPolicy Bypass -File "{0}" -GameRoot "{1}" -CacheRoot "{2}" -Action Enable' -f
-            $optisixCacheTool, $gameRootPath, $optisixCacheRoot
-        Write-Host 'Relocating OptiSIX cache files to NVMe. Windows will ask for one-time administrator approval.'
-        $elevated = Start-Process -FilePath 'powershell.exe' -ArgumentList $arguments -Verb RunAs -Wait -PassThru
-        if ($elevated.ExitCode -ne 0) {
-            throw "OptiSIX cache relocation failed with exit code $($elevated.ExitCode). HDD originals were retained."
+    $needsOptiSIXRestore = $false
+    foreach ($name in @('optisix_cache.bin', 'optisix_cache.idx', 'optisix_disk.txt')) {
+        $livePath = Join-Path $gameRootPath $name
+        $liveItem = Get-Item -LiteralPath $livePath -Force -ErrorAction SilentlyContinue
+        if ($liveItem -and (($liveItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
+            $needsOptiSIXRestore = $true
+        } elseif (-not $liveItem -and (Test-Path -LiteralPath "$livePath.hdd-original" -PathType Leaf)) {
+            $needsOptiSIXRestore = $true
+        }
+    }
+    if ($needsOptiSIXRestore) {
+        $plan = & $optisixCacheTool -GameRoot $gameRootPath -CacheRoot $optisixCacheRoot -Action Restore -PlanOnly
+        if ($plan.NeedsElevation) {
+            $arguments = '-NoLogo -NoProfile -ExecutionPolicy Bypass -File "{0}" -GameRoot "{1}" -CacheRoot "{2}" -Action Restore' -f
+                $optisixCacheTool, $gameRootPath, $optisixCacheRoot
+            Write-Host 'Restoring OptiSIX cache files to their retained HDD copies. Windows will ask for one-time administrator approval; SSD copies are kept.'
+            $elevated = Start-Process -FilePath 'powershell.exe' -ArgumentList $arguments -Verb RunAs -Wait -PassThru
+            if ($elevated.ExitCode -ne 0) {
+                throw "OptiSIX cache restore failed with exit code $($elevated.ExitCode). Terrain is already back on the HDD."
+            }
+        } else {
+            & $optisixCacheTool -GameRoot $gameRootPath -CacheRoot $optisixCacheRoot -Action Restore
         }
     } else {
-        Write-Host 'OptiSIX cache is already on the configured SSD path.'
+        Write-Host 'OptiSIX disk cache is already using HDD files or has no relocated cache files.'
+    }
+} else {
+    Write-Host 'Checking/enabling the selected SSD hot-folder cache...'
+    & $manager -GameRoot $gameRootPath -RelativePath 'data\ttdb\terrain' -CacheRoot $cacheRootPath -CopyThreads $CopyThreads -Action Enable
+
+    if ($MoveOptiSIXCache) {
+        $plan = & $optisixCacheTool -GameRoot $gameRootPath -CacheRoot $optisixCacheRoot -Action Enable -PlanOnly
+        if ($plan.NeedsElevation) {
+            $arguments = '-NoLogo -NoProfile -ExecutionPolicy Bypass -File "{0}" -GameRoot "{1}" -CacheRoot "{2}" -Action Enable' -f
+                $optisixCacheTool, $gameRootPath, $optisixCacheRoot
+            Write-Host 'Relocating OptiSIX cache files to NVMe. Windows will ask for one-time administrator approval.'
+            $elevated = Start-Process -FilePath 'powershell.exe' -ArgumentList $arguments -Verb RunAs -Wait -PassThru
+            if ($elevated.ExitCode -ne 0) {
+                throw "OptiSIX cache relocation failed with exit code $($elevated.ExitCode). HDD originals were retained."
+            }
+        } else {
+            Write-Host 'OptiSIX cache is already on the configured SSD path.'
+        }
     }
 }
 

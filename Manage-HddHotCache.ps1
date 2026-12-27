@@ -30,10 +30,24 @@ if ($parts | Where-Object { $_ -eq '..' -or $_ -eq '.' -or $_ -eq '' }) {
     throw 'RelativePath must be a clean relative path without . or .. segments.'
 }
 
+if (-not [IO.Path]::IsPathRooted($CacheRoot)) {
+    throw 'CacheRoot must be a full path to a local cache folder.'
+}
 $gameRootPath = (Resolve-Path -LiteralPath $GameRoot).Path.TrimEnd('\')
+if (-not (Get-Item -LiteralPath $gameRootPath).PSIsContainer) {
+    throw "GameRoot is not a folder: $gameRootPath"
+}
 $cacheRootPath = [IO.Path]::GetFullPath($CacheRoot).TrimEnd('\')
 if ($cacheRootPath -match '^[A-Za-z]:$') {
     throw 'CacheRoot must be a dedicated folder, not a drive root.'
+}
+if ($cacheRootPath -notmatch '^[A-Za-z]:\\') {
+    throw 'CacheRoot must be a local folder path with a drive letter.'
+}
+if ($cacheRootPath.Equals($gameRootPath, [StringComparison]::OrdinalIgnoreCase) -or
+    $cacheRootPath.StartsWith($gameRootPath + '\', [StringComparison]::OrdinalIgnoreCase) -or
+    $gameRootPath.StartsWith($cacheRootPath + '\', [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'CacheRoot must be a dedicated folder outside GameRoot so the cache cannot copy into the game folder or itself.'
 }
 $source = Join-Path $gameRootPath ($parts -join '\')
 $destination = Join-Path $cacheRootPath ($parts -join '\')
@@ -45,16 +59,48 @@ if (-not $destination.StartsWith($cachePrefix, [StringComparison]::OrdinalIgnore
     throw 'Resolved cache destination is outside CacheRoot.'
 }
 
-if (Get-Process -Name 'game_scarlett_master' -ErrorAction SilentlyContinue) {
-    throw 'Close the game before changing hot-cache mode.'
+if (Get-Process -Name 'vodka', 'game_scarlett_master' -ErrorAction SilentlyContinue) {
+    throw 'Close the game or VODKA launcher before changing hot-cache mode.'
 }
 
 function Get-SourceKind {
-    if (-not (Test-Path -LiteralPath $source)) { return 'Missing' }
-    $item = Get-Item -LiteralPath $source -Force
+    $item = Get-Item -LiteralPath $source -Force -ErrorAction SilentlyContinue
+    if (-not $item) { return 'Missing' }
     if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return 'Junction' }
     if ($item.PSIsContainer) { return 'Folder' }
     return 'Other'
+}
+
+function Get-LinkTarget([IO.FileSystemInfo] $Item) {
+    $raw = @($Item.Target) | Select-Object -First 1
+    if (-not $raw) { return '' }
+    $targetText = [string]$raw
+    if ($targetText.StartsWith('\??\')) { $targetText = $targetText.Substring(4) }
+    elseif ($targetText.StartsWith('\\?\')) { $targetText = $targetText.Substring(4) }
+    if (-not [IO.Path]::IsPathRooted($targetText)) {
+        $targetText = Join-Path (Split-Path -Parent $Item.FullName) $targetText
+    }
+    try { return [IO.Path]::GetFullPath($targetText).TrimEnd('\') } catch { return '' }
+}
+
+function Get-BytesToCopy([string] $CopySource, [string] $CacheDestination) {
+    $existing = @{}
+    if (Test-Path -LiteralPath $CacheDestination -PathType Container) {
+        $destinationPrefix = $CacheDestination.TrimEnd('\').Length
+        foreach ($file in Get-ChildItem -LiteralPath $CacheDestination -File -Recurse -Force) {
+            $relative = $file.FullName.Substring($destinationPrefix).TrimStart('\')
+            $existing[$relative] = [long]$file.Length
+        }
+    }
+    [long]$needed = 0
+    $sourcePrefix = $CopySource.TrimEnd('\').Length
+    foreach ($file in Get-ChildItem -LiteralPath $CopySource -File -Recurse -Force) {
+        $relative = $file.FullName.Substring($sourcePrefix).TrimStart('\')
+        if (-not $existing.ContainsKey($relative) -or $existing[$relative] -ne [long]$file.Length) {
+            $needed += [long]$file.Length
+        }
+    }
+    return $needed
 }
 
 function Get-FileMap([string] $Root) {
@@ -86,12 +132,16 @@ function Disable-HotCache {
         if (-not (Test-Path -LiteralPath $backup -PathType Container)) {
             throw "HDD original is missing: $backup"
         }
+        $linkItem = Get-Item -LiteralPath $source -Force
+        $linkTarget = Get-LinkTarget $linkItem
         & $env:ComSpec /d /c "rmdir `"$source`""
         if ($LASTEXITCODE -ne 0) { throw 'Could not remove the junction; cache data was not touched.' }
         try {
             Rename-Item -LiteralPath $backup -NewName (Split-Path $source -Leaf)
         } catch {
-            New-Item -ItemType Junction -Path $source -Target $destination | Out-Null
+            $rollbackTarget = $destination
+            if ($linkTarget) { $rollbackTarget = $linkTarget }
+            New-Item -ItemType Junction -Path $source -Target $rollbackTarget | Out-Null
             throw
         }
     } elseif ($kind -eq 'Missing' -and (Test-Path -LiteralPath $backup -PathType Container)) {
@@ -131,13 +181,17 @@ switch ($Action) {
     }
 
     'Enable' {
-        if ((Get-SourceKind) -eq 'Junction') {
+        $kind = Get-SourceKind
+        if ($kind -eq 'Junction') {
+            $linkItem = Get-Item -LiteralPath $source -Force
+            $linkTarget = Get-LinkTarget $linkItem
+            if (-not $linkTarget.Equals($destination, [StringComparison]::OrdinalIgnoreCase)) {
+                throw "The existing junction at $source points to '$linkTarget', not the selected cache destination '$destination'. Use the matching CacheRoot or run Action Disable first."
+            }
             Write-Host "SSD hot cache is already active: $destination"
             break
         }
 
-        New-Item -ItemType Directory -Force -Path $cacheRootPath | Out-Null
-        $kind = Get-SourceKind
         if ($kind -eq 'Folder') {
             $copySource = $source
         } elseif ($kind -eq 'Missing' -and (Test-Path -LiteralPath $backup -PathType Container)) {
@@ -146,6 +200,16 @@ switch ($Action) {
             throw "Cannot find the game folder or retained HDD original: $source"
         }
 
+        $bytesToCopy = Get-BytesToCopy $copySource $destination
+        $driveId = $cacheRootPath.Substring(0, 2)
+        $volume = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$driveId'" -ErrorAction SilentlyContinue
+        if (-not $volume) { throw "Could not check free space on $driveId." }
+        $requiredFree = $bytesToCopy + 1GB
+        if ([uint64]$volume.FreeSpace -lt [uint64]$requiredFree) {
+            throw ("Not enough free space on {0} for the hot-cache copy plus 1 GiB headroom (need about {1:N2} GiB, free {2:N2} GiB)." -f $driveId, ($requiredFree / 1GB), ($volume.FreeSpace / 1GB))
+        }
+
+        New-Item -ItemType Directory -Force -Path $cacheRootPath | Out-Null
         New-Item -ItemType Directory -Force -Path (Split-Path $destination -Parent) | Out-Null
         Write-Host "Restartable copy: $copySource -> $destination"
         Write-Host "Log: $log"
@@ -154,17 +218,30 @@ switch ($Action) {
             throw "Robocopy failed with exit code $LASTEXITCODE. Re-run the same command to resume."
         }
 
+        if ((Get-SourceKind) -ne $kind) {
+            throw 'The game source folder changed while copying; refusing to switch.'
+        }
         if (-not (Test-CopiesMatch $copySource $destination)) {
             throw 'Copy verification failed by relative file name/size. Original was not switched.'
         }
 
-        if ((Get-SourceKind) -eq 'Folder') {
+        $renamedOriginal = $false
+        if ($kind -eq 'Folder') {
             if (Test-Path -LiteralPath $backup) {
                 throw "Backup path already exists; refusing to overwrite: $backup"
             }
             Rename-Item -LiteralPath $source -NewName (Split-Path $backup -Leaf)
+            $renamedOriginal = $true
         }
-        New-Item -ItemType Junction -Path $source -Target $destination | Out-Null
+        try {
+            New-Item -ItemType Junction -Path $source -Target $destination | Out-Null
+        } catch {
+            if ($renamedOriginal -and -not (Test-Path -LiteralPath $source) -and
+                (Test-Path -LiteralPath $backup -PathType Container)) {
+                Rename-Item -LiteralPath $backup -NewName (Split-Path $source -Leaf)
+            }
+            throw
+        }
         Write-Host "SSD hot cache active: $source -> $destination"
         Write-Host "HDD original retained: $backup"
         break

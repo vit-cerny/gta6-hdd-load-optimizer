@@ -13,14 +13,26 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if (-not (Test-Path -LiteralPath $GameRoot -PathType Container)) {
+    throw "GameRoot folder was not found: $GameRoot"
+}
 $gameRootPath = (Resolve-Path -LiteralPath $GameRoot).Path.TrimEnd('\')
+if (-not [IO.Path]::IsPathRooted($CacheRoot)) {
+    throw 'CacheRoot must be a full path to a local cache folder.'
+}
 $cacheRootPath = [IO.Path]::GetFullPath($CacheRoot).TrimEnd('\')
+if ($cacheRootPath -match '^[A-Za-z]:$') {
+    throw 'CacheRoot must be a dedicated folder, not a drive root.'
+}
+if ($cacheRootPath -notmatch '^[A-Za-z]:\\') {
+    throw 'CacheRoot must be a local folder path with a drive letter.'
+}
 $gameVolume = [IO.Path]::GetPathRoot($gameRootPath)
 $cacheVolume = [IO.Path]::GetPathRoot($cacheRootPath)
 if ($gameVolume -ieq $cacheVolume) {
     throw 'The OptiSIX cache must be on a different volume from the game.'
 }
-if ($cacheRootPath -match '^[A-Za-z]:$' -or
+if ($cacheRootPath.Equals($gameRootPath, [StringComparison]::OrdinalIgnoreCase) -or
     $cacheRootPath.StartsWith($gameRootPath + '\', [StringComparison]::OrdinalIgnoreCase)) {
     throw 'CacheRoot must be a dedicated folder outside GameRoot, not a drive root or game subfolder.'
 }
@@ -34,22 +46,47 @@ foreach ($name in $names) {
     $source = Join-Path $gameRootPath $name
     $target = Join-Path $cacheRootPath $name
     $backup = "$source.hdd-original"
-    $item = Get-Item -LiteralPath $source -Force -ErrorAction SilentlyContinue
-    if (-not $item) {
-        if (Test-Path -LiteralPath $backup) {
-            throw "An original cache file is parked but its live path is missing: $backup"
+    $sourceItem = Get-Item -LiteralPath $source -Force -ErrorAction SilentlyContinue
+    $backupItem = Get-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
+    $parked = $false
+    if (-not $sourceItem) {
+        if (-not $backupItem) { continue }
+        if ($backupItem.PSIsContainer) {
+            throw "Expected a retained HDD cache file, found a folder: $backup"
         }
-        continue
+        if (($backupItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "The retained HDD cache path is unexpectedly a reparse point: $backup"
+        }
+        if ($PlanOnly) {
+            $parked = $true
+        } else {
+            Move-Item -LiteralPath $backup -Destination $source
+            $sourceItem = Get-Item -LiteralPath $source -Force -ErrorAction Stop
+            $backupItem = $null
+        }
     }
-    if ($item.PSIsContainer) {
+    $activeItem = $sourceItem
+    if ($parked) { $activeItem = $backupItem }
+    if ($activeItem.PSIsContainer) {
         throw "Expected a file, found a folder: $source"
     }
-    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-        $linkTarget = [IO.Path]::GetFullPath([string]$item.Target)
-        if (-not $linkTarget.Equals($target, [StringComparison]::OrdinalIgnoreCase)) {
-            throw "Unexpected reparse point at $source; refusing to replace it."
+    if (($activeItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        if ($parked) { throw "Unexpected reparse point at retained HDD cache path: $backup" }
+        $rawTarget = @($activeItem.Target) | Select-Object -First 1
+        $linkTarget = ''
+        if ($rawTarget) {
+            $linkTarget = [string]$rawTarget
+            if ($linkTarget.StartsWith('\??\')) { $linkTarget = $linkTarget.Substring(4) }
+            elseif ($linkTarget.StartsWith('\\?\')) { $linkTarget = $linkTarget.Substring(4) }
+            if (-not [IO.Path]::IsPathRooted($linkTarget)) {
+                $linkTarget = Join-Path (Split-Path -Parent $source) $linkTarget
+            }
+            try { $linkTarget = [IO.Path]::GetFullPath($linkTarget).TrimEnd('\') } catch { $linkTarget = '' }
         }
-        if (-not (Test-Path -LiteralPath $backup -PathType Leaf)) {
+        if (-not $linkTarget.Equals($target.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Unexpected reparse point at $source (target '$linkTarget'); refusing to replace it."
+        }
+        if (-not $backupItem -or $backupItem.PSIsContainer) {
             throw "The active SSD link has no retained HDD original: $backup"
         }
         $targetItem = Get-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
@@ -62,7 +99,7 @@ foreach ($name in $names) {
         })
         continue
     }
-    if (Test-Path -LiteralPath $backup) {
+    if (-not $parked -and $backupItem) {
         throw "Backup already exists; refusing to overwrite: $backup"
     }
     $targetItem = Get-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
@@ -74,30 +111,46 @@ foreach ($name in $names) {
             throw "The SSD target is unexpectedly a reparse point; refusing to overwrite it: $target"
         }
     }
+    $state = 'File'
+    if ($parked) { $state = 'Parked' }
+    $targetLength = $null
+    $targetWriteTimeUtc = $null
+    if ($targetItem) {
+        $targetLength = [long]$targetItem.Length
+        $targetWriteTimeUtc = $targetItem.LastWriteTimeUtc
+    }
     $entries.Add([pscustomobject]@{
         Name = $name; Source = $source; Target = $target; Backup = $backup
-        State = 'File'; Length = [long]$item.Length
-        SourceWriteTimeUtc = $item.LastWriteTimeUtc
-        TargetLength = if ($targetItem) { [long]$targetItem.Length } else { $null }
-        TargetWriteTimeUtc = if ($targetItem) { $targetItem.LastWriteTimeUtc } else { $null }
+        State = $state; Length = [long]$activeItem.Length
+        SourceWriteTimeUtc = $activeItem.LastWriteTimeUtc
+        TargetLength = $targetLength
+        TargetWriteTimeUtc = $targetWriteTimeUtc
     })
 }
 if ($entries.Count -eq 0) {
     throw "No OptiSIX cache/status files were found in $gameRootPath."
 }
 
-$pendingLinks = @($entries | Where-Object State -eq 'File')
+$pendingLinks = @($entries | Where-Object { $_.State -eq 'File' -or $_.State -eq 'Parked' })
 $linked = @($entries | Where-Object State -eq 'Linked')
+$parkedEntries = @($entries | Where-Object State -eq 'Parked')
 $filesToCopy = @($pendingLinks | Where-Object {
     $null -eq $_.TargetLength -or
     [long]$_.TargetLength -ne [long]$_.Length -or
-    $_.TargetWriteTimeUtc -ne $_.SourceWriteTimeUtc
+    [Math]::Abs(($_.TargetWriteTimeUtc - $_.SourceWriteTimeUtc).TotalSeconds) -gt 2
 })
 $bytesToCopy = [long](($filesToCopy | Measure-Object -Property Length -Sum).Sum)
-$needsElevation = if ($Action -eq 'Enable') {
-    $pendingLinks.Count -gt 0
+$needsWork = $false
+if ($Action -eq 'Enable') {
+    $needsWork = $pendingLinks.Count -gt 0
 } else {
-    $linked.Count -gt 0
+    $needsWork = $linked.Count -gt 0 -or $parkedEntries.Count -gt 0
+}
+$requiresAdmin = $false
+if ($Action -eq 'Enable') {
+    $requiresAdmin = $pendingLinks.Count -gt 0
+} else {
+    $requiresAdmin = $linked.Count -gt 0
 }
 
 if ($Action -eq 'Restore') {
@@ -109,15 +162,15 @@ if ($Action -eq 'Restore') {
 }
 
 if ($PlanOnly) {
-    Write-Host ("Action: {0}; cache folder: {1}; files found: {2}; bytes to copy: {3:N0}; admin required: {4}" -f
-        $Action, $cacheRootPath, $entries.Count, $bytesToCopy, $needsElevation)
+    Write-Host ("Action: {0}; cache folder: {1}; files found: {2}; bytes to copy: {3:N0}; work/elevation needed: {4}" -f
+        $Action, $cacheRootPath, $entries.Count, $bytesToCopy, $needsWork)
     foreach ($entry in $entries) {
         Write-Host ("  {0}: {1} ({2:N0} bytes)" -f $entry.Name, $entry.State, $entry.Length)
     }
     [pscustomobject]@{
         Action = $Action
         CacheRoot = $cacheRootPath
-        NeedsElevation = [bool]$needsElevation
+        NeedsElevation = [bool]$needsWork
         BytesToCopy = $bytesToCopy
         Entries = @($entries)
     }
@@ -133,10 +186,12 @@ if ($Action -eq 'Restore' -and $linked.Count -eq 0) {
     return
 }
 
-$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-$principal = [Security.Principal.WindowsPrincipal]::new($identity)
-if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    throw 'Administrator rights are required for file symbolic links. Run through Launch-HddOptimized.ps1 or as Administrator.'
+if ($requiresAdmin) {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+    if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw 'Administrator rights are required for file symbolic links. Run through Launch-HddOptimized.ps1 or as Administrator.'
+    }
 }
 
 if ($Action -eq 'Enable') {
@@ -144,7 +199,7 @@ if ($Action -eq 'Enable') {
         $driveId = $cacheVolume.TrimEnd('\')
         $volume = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$driveId'" -ErrorAction SilentlyContinue
         if (-not $volume) { throw "Could not check free space on $driveId" }
-        if ($volume.FreeSpace -lt ($bytesToCopy + 1GB)) {
+        if ([uint64]$volume.FreeSpace -lt [uint64]($bytesToCopy + 1GB)) {
             throw 'Not enough free SSD space for the cache copy plus 1 GB of headroom.'
         }
 
@@ -177,8 +232,9 @@ if ($Action -eq 'Enable') {
             $changed.Add($entry)
             New-Item -ItemType SymbolicLink -Path $entry.Source -Target $entry.Target | Out-Null
             $link = Get-Item -LiteralPath $entry.Source -Force
-            if (($link.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -or
-                -not ([IO.Path]::GetFullPath([string]$link.Target).Equals($entry.Target, [StringComparison]::OrdinalIgnoreCase))) {
+            $linkTarget = @($link.Target) | Select-Object -First 1
+            if (($link.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -or -not $linkTarget -or
+                -not ([IO.Path]::GetFullPath([string]$linkTarget).Equals($entry.Target, [StringComparison]::OrdinalIgnoreCase))) {
                 throw "Could not verify the SSD link for $($entry.Name)"
             }
         }

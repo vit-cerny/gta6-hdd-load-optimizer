@@ -26,6 +26,32 @@ included.
   already configured for the same game folder. It is not a VODKA plugin and
   does not hook a launcher's Play button.
 
+## HDD-specific runtime findings
+
+- Microsoft's
+  [DirectStorage 1.2 release](https://devblogs.microsoft.com/directx/directstorage-1-2-available-now/)
+  added `Force Buffered IO` (`DSTORAGE_CONFIGURATION1.ForceBufferedIO`, with
+  `DisableBypassIO`) after developers asked for buffered reads on HDDs. It is a
+  runtime option that a game's storage layer must implement; this external
+  wrapper cannot toggle it. See the
+  [`DSTORAGE_CONFIGURATION1` reference](https://learn.microsoft.com/en-us/windows/win32/dstorage/dstorage/ns-dstorage-dstorage_configuration1).
+- The VODKA v0.9.0 changelog (read through a frozen public archive after the
+  GitHub takedown) says DirectStorage stopped writing decompressed zlib data to
+  disk during play by default after players traced multi-second freezes to that
+  cache. BCPack caching stayed enabled, zlib disk caching can be re-enabled with
+  `LARP_DSTORAGE_STORE_ZLIB=1`, and on systems with 16 GiB RAM or less, zlib
+  cache rotation defaults off. These are launcher-side cache defaults, not a
+  guaranteed fix for HDD streaming stalls, and this tool does not change them.
+- VODKA
+  [PR #1480](https://git.gtahub.st/github/skuza-oss--vodka/pulls/1480)
+  (open, not merged) proposes an opt-in persistent DirectStorage cache for
+  plain and zlib reads on drives that report a seek penalty. Its description
+  explicitly says the first visit to an area still reads from the HDD, so cold
+  runs can still show stalls and incomplete scenery. This optimizer does not
+  depend on that PR or patch VODKA.
+- Frozen public mirrors were used only to read public documentation; no
+  binaries, game files, or replacement launchers are downloaded or bundled.
+
 ## Asset tools and limits
 
 - [vicerpf](https://github.com/0x000NULL/vicerpf) documents RPF9 extraction,
@@ -51,8 +77,9 @@ included.
 
 - The selected terrain folder is copied byte-for-byte to SSD and exposed through
   a junction; the HDD original remains. HDD-only mode switches back to the
-  retained HDD folder, keeping the inactive SSD copy for later. The full game
-  stays on HDD.
+  retained HDD folder and restores any relocated OptiSIX cache files to their
+  retained HDD originals, keeping the inactive SSD copies for later. The full
+  game stays on HDD.
 - OptiSIX runtime mip/LOD settings can reduce detail at load/render time. They
   do not rewrite or compress the archives and do not make uncached HDD reads as
   fast as SSD reads.

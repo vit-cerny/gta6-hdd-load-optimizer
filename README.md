@@ -18,7 +18,9 @@ project does not attempt a whole-game asset or polygon rewrite.
 
 Run the isolated, test-only smoke check with `.\Test-HddOptimizer.ps1`. It
 creates a temporary fake game folder, uses the built-in Windows `whoami.exe` as
-a harmless launcher, verifies the junction/profile behavior, and cleans up.
+a harmless launcher, verifies the junction/profile and OptiSIX cache-plan
+behavior (including detection of stale same-size cache files), and cleans up.
+The smoke check needs a second fixed volume for its cross-volume guard test.
 
 This is a **byte-identical hot-folder cache**, not an automatic cache and not an
 asset compressor. It does not downscale textures, reduce polygons, or modify
@@ -73,6 +75,46 @@ but refuses to edit settings while VODKA/game or shader preparation is active.
 ```powershell
 .\Launch-HddOptimized.ps1 -GameRoot 'E:\Games\GTA VI\Game' -CacheRoot 'D:\GTA6-HotCache' -LauncherPath 'E:\Path\To\vodka-launcher.exe'
 ```
+
+`-LauncherPath` can point to VODKA or another launcher executable already
+configured for the same `GameRoot`; this wrapper starts or reuses the launcher
+but does not hook its Play button.
+
+By default `-HotCacheMode Ssd` enables or reuses the selected SSD hot-folder
+cache. Use `-HotCacheMode Hdd` when the SSD cannot hold that cache: the wrapper
+restores the original HDD folder if a junction is active, keeps any inactive
+SSD copy untouched for later, and then starts the launcher in HDD mode. The
+`.cmd` wrapper takes `[profile] [Ssd|Hdd] [MoveOptiSIXCache]` (the last two may
+be swapped), for example:
+
+```bat
+Launch-HddOptimized.cmd "E:\Games\GTA VI\Game" "D:\GTA6-HotCache" "E:\Path\To\vodka-launcher.exe" VisualSafe Hdd
+```
+
+For an optional one-time move of OptiSIX's read cache onto the SSD, add
+`-MoveOptiSIXCache` to the PowerShell command (or pass `MoveOptiSIXCache` to the
+`.cmd` wrapper, even without an explicit profile). It is independent of
+`-HotCacheMode`, so it still uses the SSD when `Hdd` is selected. It copies only
+`optisix_cache.bin`,
+`optisix_cache.idx`, and `optisix_disk.txt` with one copy thread, then creates
+file links at their original paths. Windows asks for administrator approval
+because file links require it on some systems. The original HDD files are
+retained as `.hdd-original`; saves and game archives are not changed. The HDD
+cache originals are a snapshot from before the move, while OptiSIX updates the
+SSD copy during later runs.
+
+To switch back to that retained HDD snapshot (the SSD copy is left in place),
+run PowerShell as Administrator:
+
+```powershell
+.\Manage-OptiSIXDiskCache.ps1 -GameRoot 'E:\Games\GTA VI\Game' -CacheRoot 'D:\GTA6-HotCache\optisix-cache' -Action Restore
+```
+
+Preview either action without changing anything by adding `-PlanOnly`.
+`-Action Enable` copies only new or changed cache files (size or timestamp
+difference) and creates the links; if the links are already active it makes no
+changes. Re-enabling after playing on a restored HDD snapshot therefore
+refreshes stale same-size files instead of linking to old SSD data.
 
 Run this setup once before the next game launch. The hot-folder junction and
 OptiSIX settings persist, and VODKA's save data is not changed. Later launches

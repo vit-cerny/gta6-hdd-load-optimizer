@@ -178,6 +178,14 @@ if ($LauncherPath) {
     if (-not (Test-Path -LiteralPath $LauncherPath -PathType Leaf)) {
         throw "Launcher was not found: $LauncherPath"
     }
-    Write-Host "Starting launcher: $LauncherPath"
-    Start-Process -FilePath $LauncherPath -ArgumentList $LauncherArguments
+    $launcherPathResolved = (Resolve-Path -LiteralPath $LauncherPath).Path
+    Write-Host "Starting launcher: $launcherPathResolved"
+    $startParams = @{
+        FilePath = $launcherPathResolved
+        WorkingDirectory = Split-Path -Parent $launcherPathResolved
+    }
+    if ($LauncherArguments.Count -gt 0) {
+        $startParams.ArgumentList = $LauncherArguments
+    }
+    Start-Process @startParams
 }
